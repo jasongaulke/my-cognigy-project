@@ -350,7 +350,53 @@
 <!-- Cognigy Voice Gateway click-to-call widget -->
 <script src="https://github.com/Cognigy/click-to-call-widget/releases/latest/download/webRTCWidget.js"></script>
 <script>
-  addEventListener("load", (event) => {if (window.initWebRTCWidget) {window.initWebRTCWidget("https://cognigy-endpoint-na1.nicecxone.com/1de6d7764fcb8a649f45da63f7a38b83f6e8a5a15e852686182a3745a9bc623d")}});
+  // --- DIAGNOSTIC BUILD: logs widget events to the browser console ---
+  addEventListener("load", (event) => {
+    if (!window.initWebRTCWidget) {
+      console.warn("[QWIK] initWebRTCWidget not available");
+      return;
+    }
+
+    const TOKEN = "https://cognigy-endpoint-na1.nicecxone.com/1de6d7764fcb8a649f45da63f7a38b83f6e8a5a15e852686182a3745a9bc623d";
+
+    const result = window.initWebRTCWidget(TOKEN);
+
+    const attach = (widget) => {
+      console.log("[QWIK] widget ready:", widget);
+      if (!widget || typeof widget.on !== "function") {
+        console.warn("[QWIK] widget has no .on() — SDK events unavailable in this build");
+        return;
+      }
+
+      widget.on("newRTCSession", (session) => {
+        console.log("[QWIK] newRTCSession", session);
+
+        if (session && typeof session.on === "function") {
+          session.on("transcription", (t) => {
+            console.log("[QWIK] transcription:", JSON.stringify(t, null, 2));
+          });
+          session.on("newInfo", (info) => {
+            console.log("[QWIK] newInfo:", JSON.stringify(info, null, 2));
+          });
+        }
+      });
+
+      // catch-all in case events are emitted on the widget itself
+      ["transcription", "newInfo", "message", "data"].forEach((evt) => {
+        try {
+          widget.on(evt, (payload) => {
+            console.log("[QWIK] widget event '" + evt + "':", JSON.stringify(payload, null, 2));
+          });
+        } catch (e) { /* event not supported */ }
+      });
+    };
+
+    if (result && typeof result.then === "function") {
+      result.then(attach).catch((e) => console.error("[QWIK] init failed:", e));
+    } else {
+      attach(result);
+    }
+  });
 </script>
 
 </body>
