@@ -348,55 +348,196 @@
 </footer>
 
 <!-- Cognigy Voice Gateway click-to-call widget -->
+<!-- Cognigy Voice Gateway click-to-call widget + xApp renderer -->
+<!-- Drop-in replacement for the existing block at lines 350-400 of index.html -->
+
+<style>
+  #qwik-xapp-panel {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    width: 380px;
+    max-width: calc(100vw - 32px);
+    height: 560px;
+    max-height: calc(100vh - 48px);
+    background: #fff;
+    border: 1px solid #d8d8d8;
+    border-radius: 12px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22);
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+    z-index: 2147483000;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  #qwik-xapp-panel.is-open { display: flex; }
+  #qwik-xapp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    background: #10233f;
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  #qwik-xapp-close {
+    background: transparent;
+    border: 0;
+    color: #fff;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 4px;
+  }
+  #qwik-xapp-frame { flex: 1 1 auto; width: 100%; border: 0; }
+  #qwik-xapp-fallback {
+    padding: 10px 14px;
+    font-size: 13px;
+    border-top: 1px solid #eee;
+    background: #fafafa;
+  }
+  #qwik-xapp-fallback a { color: #10233f; }
+</style>
+
+<div id="qwik-xapp-panel" role="dialog" aria-label="Appointment">
+  <div id="qwik-xapp-head">
+    <span>Your appointment</span>
+    <button id="qwik-xapp-close" aria-label="Close">&times;</button>
+  </div>
+  <iframe id="qwik-xapp-frame"
+          title="Cognigy xApp"
+          allow="clipboard-write; geolocation; camera; microphone"></iframe>
+  <div id="qwik-xapp-fallback">
+    Not loading? <a id="qwik-xapp-link" href="#" target="_blank" rel="noopener">Open in a new tab</a>
+  </div>
+</div>
+
 <script src="https://github.com/Cognigy/click-to-call-widget/releases/latest/download/webRTCWidget.js"></script>
 <script>
-  // --- DIAGNOSTIC BUILD: logs widget events to the browser console ---
-  addEventListener("load", (event) => {
+(function () {
+  "use strict";
+
+  var TOKEN = "https://cognigy-endpoint-na1.nicecxone.com/1de6d7764fcb8a649f45da63f7a38b83f6e8a5a15e852686182a3745a9bc623d";
+
+  var panel = document.getElementById("qwik-xapp-panel");
+  var frame = document.getElementById("qwik-xapp-frame");
+  var link  = document.getElementById("qwik-xapp-link");
+  var lastUrl = null;
+
+  document.getElementById("qwik-xapp-close").addEventListener("click", closePanel);
+
+  function openPanel(url) {
+    if (!url || url === lastUrl) return;
+    lastUrl = url;
+    console.log("[QWIK] opening xApp:", url);
+    frame.src = url;
+    link.href = url;
+    panel.classList.add("is-open");
+  }
+
+  function closePanel() {
+    panel.classList.remove("is-open");
+    frame.src = "about:blank";
+    lastUrl = null;
+  }
+
+  // The flow may nest the URL under any key. Walk the payload and take the
+  // first string that looks like an xApp session URL.
+  var URL_KEYS = ["xappurl", "xappsessionurl", "appurl", "url", "sessionurl", "link"];
+
+  function findXAppUrl(node, depth) {
+    if (depth > 6 || node == null) return null;
+
+    if (typeof node === "string") {
+      var s = node.trim();
+      if (/^https?:\/\//i.test(s) && /(xapp|\/app\/|apps\.)/i.test(s)) return s;
+      return null;
+    }
+    if (typeof node !== "object") return null;
+
+    // Prefer explicitly named keys before falling back to a broad scan.
+    for (var i = 0; i < URL_KEYS.length; i++) {
+      for (var k in node) {
+        if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
+        if (k.toLowerCase() !== URL_KEYS[i]) continue;
+        var v = node[k];
+        if (typeof v === "string" && /^https?:\/\//i.test(v.trim())) return v.trim();
+      }
+    }
+    for (var key in node) {
+      if (!Object.prototype.hasOwnProperty.call(node, key)) continue;
+      var found = findXAppUrl(node[key], depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function handleInfo(evt) {
+    // jsSIP delivers { originator, info }; some builds pass info directly.
+    var originator = evt && evt.originator;
+    var info = (evt && evt.info) || evt;
+    if (originator && originator !== "remote") return;
+
+    var body = info && info.body;
+    if (!body) return;
+
+    var parsed;
+    try {
+      parsed = typeof body === "string" ? JSON.parse(body) : body;
+    } catch (e) {
+      console.warn("[QWIK] newInfo body was not JSON:", body);
+      return;
+    }
+
+    console.log("[QWIK] newInfo parsed:", parsed);
+
+    if (parsed && parsed._transcription) return;
+    if (parsed && (parsed.closeXApp || parsed.xAppClose)) { closePanel(); return; }
+
+    var url = findXAppUrl(parsed, 0);
+    if (url) openPanel(url);
+    else console.log("[QWIK] no xApp URL in this payload");
+  }
+
+  function attach(widget) {
+    if (!widget || typeof widget.on !== "function") {
+      console.warn("[QWIK] widget has no .on() — cannot listen for xApp data");
+      return;
+    }
+    console.log("[QWIK] widget ready");
+
+    widget.on("newRTCSession", function (session) {
+      console.log("[QWIK] newRTCSession");
+      if (!session || typeof session.on !== "function") return;
+
+      session.on("newInfo", handleInfo);
+      session.on("transcription", function (t) {
+        console.log("[QWIK] transcription:", t);
+      });
+      session.on("ended",      closePanel);
+      session.on("failed",     closePanel);
+      session.on("terminated", closePanel);
+    });
+
+    // Some builds surface info on the widget rather than the session.
+    try { widget.on("newInfo", handleInfo); } catch (e) {}
+  }
+
+  addEventListener("load", function () {
     if (!window.initWebRTCWidget) {
       console.warn("[QWIK] initWebRTCWidget not available");
       return;
     }
-
-    const TOKEN = "https://cognigy-endpoint-na1.nicecxone.com/1de6d7764fcb8a649f45da63f7a38b83f6e8a5a15e852686182a3745a9bc623d";
-
-    const result = window.initWebRTCWidget(TOKEN);
-
-    const attach = (widget) => {
-      console.log("[QWIK] widget ready:", widget);
-      if (!widget || typeof widget.on !== "function") {
-        console.warn("[QWIK] widget has no .on() — SDK events unavailable in this build");
-        return;
-      }
-
-      widget.on("newRTCSession", (session) => {
-        console.log("[QWIK] newRTCSession", session);
-
-        if (session && typeof session.on === "function") {
-          session.on("transcription", (t) => {
-            console.log("[QWIK] transcription:", JSON.stringify(t, null, 2));
-          });
-          session.on("newInfo", (info) => {
-            console.log("[QWIK] newInfo:", JSON.stringify(info, null, 2));
-          });
-        }
-      });
-
-      // catch-all in case events are emitted on the widget itself
-      ["transcription", "newInfo", "message", "data"].forEach((evt) => {
-        try {
-          widget.on(evt, (payload) => {
-            console.log("[QWIK] widget event '" + evt + "':", JSON.stringify(payload, null, 2));
-          });
-        } catch (e) { /* event not supported */ }
-      });
-    };
-
+    var result = window.initWebRTCWidget(TOKEN, {});
     if (result && typeof result.then === "function") {
-      result.then(attach).catch((e) => console.error("[QWIK] init failed:", e));
+      result.then(attach).catch(function (e) { console.error("[QWIK] init failed:", e); });
     } else {
       attach(result);
     }
   });
+})();
 </script>
 
 </body>
